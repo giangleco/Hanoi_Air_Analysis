@@ -17,12 +17,12 @@ PM2.5 được chọn làm biến chính vì đây là thành phần đóng góp
 |---|---|
 | **Nguồn** | [Weatherbit API](https://www.weatherbit.io/): endpoint `history/airquality` (chất lượng không khí) và `history/hourly` (thời tiết) |
 | **Phạm vi** | Hà Nội, 00:00 08/03/2023 → 00:00 08/03/2024, theo giờ (giờ địa phương) |
-| **Kích thước** | 8 785 dòng × 18 cột, không có giá trị thiếu |
+| **Kích thước** | 8 785 dòng × 19 cột (gồm `Local Time` và 18 cột thuộc tính), không có giá trị thiếu |
 | **File** | [Data/hanoi-aqi-weather-data.csv](Data/hanoi-aqi-weather-data.csv) |
 
 **Các cột chính**
 
-- Chất lượng không khí: `AQI`, `CO` (mg/m³), `NO2`, `O3`, `PM10`, `PM25`, `SO2` (µg/m³)
+- Chất lượng không khí: `AQI`, `CO`, `NO2`, `O3`, `PM10`, `PM25`, `SO2` (tất cả nồng độ chất ô nhiễm đều tính theo `µg/m³` theo chuẩn Weatherbit API và kiểm chứng ngưỡng vật lý)
 - Thời tiết: `Clouds` (%), `Precipitation` (mm), `Pressure` (hPa), `Relative Humidity` (%), `Temperature` (°C), `UV Index`, `Wind Speed` (m/s)
 
 **Ngưỡng PM2.5 dùng trong phân tích** (theo US EPA, µg/m³)
@@ -64,15 +64,15 @@ pip install -r requirements.txt
 **Part 1 – Thu thập & làm sạch.** Mỗi lần gọi API chỉ lấy tối đa khoảng 30 ngày, nên dữ liệu được lấy thành 12 đợt theo tháng rồi ghép lại. Sau đó loại các dòng trùng ở ranh giới giữa các đợt, chuyển thời gian sang `datetime`, chỉ giữ các biến cần dùng, gộp dữ liệu không khí với thời tiết theo mốc giờ và xuất ra CSV.
 
 **Part 2 – Phân tích khám phá (EDA).**
-- Vẽ chuỗi thời gian AQI và PM2.5 theo giờ trong năm.
-- Lấy trung bình PM2.5 theo **giờ trong ngày** và theo **mùa**: Xuân (T2–T4), Hạ (T5–T7), Thu (T8–T10), Đông (T11–T1).
-- Tạo biến mới *số giờ mưa liên tục* (`Accumulated Hours of Rain`), rồi tính hệ số tương quan Pearson và vẽ biểu đồ phân tán giữa PM2.5 với từng biến thời tiết.
+- Kiểm định tính toàn vẹn chuỗi giờ (8 785 mốc liên tục bước đều 1h, không trùng lặp, không thiếu dữ liệu), vẽ chuỗi thời gian AQI và PM2.5 kết hợp tô nền mùa chính xác bằng `axvspan` (xử lý 2 đoạn mùa Xuân tách rời).
+- Lấy trung bình và trung vị PM2.5 theo **giờ trong ngày** và theo **mùa**: Xuân (T2–T4), Hạ (T5–T7), Thu (T8–T10), Đông (T11–T1).
+- Tạo biến mới *số giờ mưa liên tục* (`Accumulated Hours of Rain`) bằng phép toán vector hóa và lưu tại `Data/hanoi-aqi-weather-processed.csv`; tính hệ số tương quan Pearson kèm `p-value` trên **toàn năm** và **phân tầng trong từng mùa (within-season)** để kiểm tra biến nhiễu mùa.
 
 **Part 3 – Dự báo bằng ARIMA.**
-- Lấy trung bình PM2.5 theo ngày (367 ngày), chia 80% train (293 ngày) và 20% test (74 ngày).
-- Kiểm định tính dừng ADF: tập train không dừng (p = 0.09), nên chọn d = 1.
-- Grid search p ∈ [0, 7], q ∈ [0, 2] theo MAE, chọn được **ARIMA(5, 1, 1)**.
-- Đánh giá bằng **walk-forward validation**: dự báo 1 ngày tới, sau đó cập nhật mô hình bằng giá trị thật.
+- Lấy trung bình PM2.5 theo ngày và loại bỏ ngày cuối `08/03/2024` (chỉ có 1 điểm đo lúc 00:00), thu được **366 ngày trọn vẹn đủ 24 giờ**, chia theo thứ tự thời gian 80% train (292 ngày) và 20% test (74 ngày).
+- Kiểm định tính dừng đồng thời bằng **ADF (`p = 0.0839`) và KPSS (`p = 0.0172`)** trên tập train; phân tích ACF/PACF theo đơn vị `Lag [days]`.
+- Grid search `p ∈ [0, 7]`, `q ∈ [0, 2]` cho cả `d ∈ {0, 1}` theo **AIC / BIC** kết hợp **rolling validation nội bộ trên tập train** (tránh overfit khi chọn bằng MAE in-sample).
+- Đánh giá trên tập test bằng **walk-forward validation** (1 bước tới) và so sánh công bằng trên **cùng tập test** với *Mean Baseline (Test)* và *Persistence / Naive Baseline* ($y_t = y_{t-1}$).
 
 ## 6. Kết quả chính
 
@@ -86,7 +86,7 @@ pip install -r requirements.txt
 
 ### 6.2. Theo giờ trong ngày
 
-PM2.5 cao nhất vào **8h – 9h sáng** và **19h – 21h tối**, đỉnh là 20h với 57.75 µg/m³. Các khung giờ này trùng giờ cao điểm giao thông. Thấp nhất là khoảng **13h – 16h** (thấp nhất 40.6 µg/m³ lúc 16h), khi nhiệt độ cao và không khí đối lưu mạnh giúp khuếch tán bụi. Tuy vậy, **giờ nào trong ngày cũng vượt ngưỡng 35.5 µg/m³**.
+PM2.5 cao nhất vào **8h – 9h sáng** và **19h – 21h tối**, đỉnh là 20h với 57.75 µg/m³. Thấp nhất là khoảng **13h – 16h** (thấp nhất 40.61 µg/m³ lúc 16h). Chu kỳ hai đỉnh này là kết quả cộng hưởng giữa **phát thải giờ cao điểm giao thông/sinh hoạt** và **động lực học lớp biên khí quyển (PBL)**: trưa–đầu chiều bức xạ mặt trời mạnh đẩy lớp biên lên cao giúp pha loãng bụi, trong khi buổi tối và sáng sớm lớp biên hạ thấp kèm nghịch nhiệt bức xạ giữ bụi tích tụ sát mặt đất. Tuy vậy, **giờ nào trong ngày cũng có trung bình vượt ngưỡng 35.5 µg/m³**.
 
 ![PM2.5 theo giờ](images/pm25_by_hour.png)
 
@@ -103,18 +103,18 @@ Mùa đông ô nhiễm gần **gấp 3 lần** mùa hạ.
 
 ![PM2.5 theo mùa](images/pm25_by_season.png)
 
-### 6.4. Ảnh hưởng của thời tiết
+### 6.4. Ảnh hưởng của thời tiết (Toàn năm vs. Phân tầng theo mùa)
 
-| Biến thời tiết | Hệ số tương quan với PM2.5 | Nhận xét |
-|---|---|---|
-| Áp suất | **+0.30** | Áp cao → không khí tù đọng → bụi tích tụ |
-| Nhiệt độ | −0.25 | Trời lạnh → nghịch nhiệt giữ bụi sát mặt đất |
-| Tốc độ gió | −0.16 | Gió mạnh giúp phát tán bụi |
-| Số giờ mưa liên tục | −0.12 | Mưa càng lâu, PM2.5 càng giảm |
-| Lượng mưa | −0.09 | Mưa to thường đi kèm PM2.5 thấp |
-| Độ ẩm | −0.01 | Gần như không liên quan |
+| Biến thời tiết | Pearson `r` (Toàn năm) | Tương quan trong từng mùa (Xuân / Hạ / Thu / Đông) | Nhận xét |
+|---|---:|---|---|
+| Áp suất | **+0.30** (`p < 0.001`) | −0.18 / −0.23 / +0.20 / +0.04 | Tương quan dương toàn năm chủ yếu do **biến nhiễu mùa** (Đông áp cao & ô nhiễm; Xuân/Hạ đảo dấu âm) |
+| Nhiệt độ | **−0.25** (`p < 0.001`) | +0.15 / +0.10 / −0.02 (ns) / −0.04 | Biểu hiện **Nghịch lý Simpson** theo mùa; trong Xuân/Hạ đảo dấu dương, Thu không có ý nghĩa |
+| Tốc độ gió | **−0.16** (`p < 0.001`) | −0.11 / −0.05 / −0.13 / **−0.24** | Biến duy nhất giữ dấu âm nhất quán cả 4 mùa (mạnh nhất mùa Đông), phù hợp cơ chế khuếch tán ngang |
+| Số giờ mưa liên tục | **−0.12** (`p < 0.001`) | −0.02 (ns) / −0.11 / −0.18 / −0.16 | Giữ dấu âm ở Hạ/Thu/Đông; mùa Xuân mưa phùn nhẹ gần như không giảm bụi |
+| Lượng mưa | **−0.09** (`p < 0.001`) | −0.01 (ns) / −0.02 (ns) / −0.10 / −0.16 | Phân phối lệch phải mạnh (80.3% giờ không mưa); mưa lớn thường đi kèm PM2.5 thấp |
+| Độ ẩm | **−0.01** (`p = 0.534`) | +0.04 (ns) / −0.07 / −0.06 / +0.05 | Không có tương quan tuyến tính đáng kể |
 
-Tất cả các hệ số đều ở mức **yếu đến vừa phải**, tức là không có yếu tố thời tiết đơn lẻ nào giải thích được phần lớn biến động của PM2.5. Ngoài ra, các yếu tố này **gắn chặt với nhau theo mùa**: mùa đông vừa lạnh, vừa áp cao, vừa ít mưa. Vì vậy, các tương quan trên phản ánh một phần hiệu ứng mùa, chưa đủ để kết luận quan hệ nhân quả.
+Tất cả các hệ số đơn biến đều ở mức **yếu đến trung bình thấp** ($R^2 < 9\%$). Phân tích phân tầng trong từng mùa chứng minh **Mùa là biến nhiễu (confounder)** chi phối phần lớn tương quan toàn năm của áp suất và nhiệt độ; các kết quả này phản ánh mối liên hệ thống kê (correlation), không đồng nhất với quan hệ nhân quả (causation).
 
 | Áp suất | Nhiệt độ |
 |---|---|
@@ -122,23 +122,26 @@ Tất cả các hệ số đều ở mức **yếu đến vừa phải**, tức 
 | **Tốc độ gió** | **Số giờ mưa liên tục** |
 | ![PM2.5 và gió](images/pm25_vs_wind.png) | ![PM2.5 và số giờ mưa](images/pm25_vs_rain_hours.png) |
 
-### 6.5. Dự báo PM2.5 bằng ARIMA
+### 6.5. Dự báo PM2.5 bằng ARIMA (Đánh giá công bằng trên tập Test – 74 ngày)
 
-| Mô hình | MAE (µg/m³) |
-|---|---|
-| Baseline (dự đoán bằng trung bình tập train) | 23.13 |
-| **ARIMA(5, 1, 1) – walk-forward trên tập test** | **16.95** |
+| Mô hình (cùng tập Test: 25/12/2023 – 07/03/2024) | MAE (µg/m³) | RMSE (µg/m³) | MAPE (%) | So với Persistence (MAE) |
+|---|---:|---:|---:|---:|
+| Mean Baseline (dự đoán bằng trung bình tập train, tính trên tập test) | 27.56 | 42.02 | 56.20% | −58.36% |
+| **Persistence / Naive Baseline** ($y_t = y_{t-1}$) | **17.40** | **26.98** | **40.67%** | **0.00%** |
+| **ARIMA(1, 0, 0)** – walk-forward (tối ưu BIC `d=0` & rolling val) | **16.65** | 25.91 | **39.20%** | **+4.31%** |
+| **ARIMA(1, 1, 1)** – walk-forward (tối ưu AIC/BIC `d=1`) | 17.80 | 26.77 | 41.49% | −2.26% |
+| **ARIMA(5, 1, 1)** – walk-forward (chọn theo in-sample MAE) | 16.90 | **25.62** | 40.84% | +2.88% |
 
 ![ARIMA walk-forward](images/arima_walk_forward.png)
 
-Mô hình bám khá sát xu hướng chung. Tuy nhiên, có thể thấy đường dự báo thường **trễ khoảng 1 ngày** so với các đỉnh ô nhiễm đột ngột (cuối tháng 12, đầu tháng 2), tức là mô hình phản ứng theo đỉnh chứ chưa dự báo trước được đỉnh.
+Khi đặt cạnh mốc công bằng **Persistence Baseline** trên cùng tập test, các cấu hình ARIMA đơn biến tốt nhất chỉ cải thiện **~3% – 4.3% MAE** (thậm chí `ARIMA(1, 1, 1)` còn kém hơn Persistence). Tương quan giữa dự báo ARIMA với giá trị thực ngày hôm trước đạt `0.99 – 1.00`, cho thấy đường dự báo bị **trễ pha 1 ngày (lag-1)** trước các đỉnh ô nhiễm đột ngột (như cuối tháng 12 và đầu tháng 2).
 
 ## 7. Hạn chế và hướng phát triển
 
-- **Dữ liệu chỉ có 1 năm và 1 điểm đo cho cả thành phố.** Chưa đủ để kết luận về xu hướng dài hạn hay khác biệt giữa các quận.
-- **Tương quan không phải nhân quả.** Nên dùng hồi quy đa biến (có biến mùa) để tách riêng ảnh hưởng của từng yếu tố thời tiết.
-- **Đánh giá ARIMA chưa thật chặt chẽ.** MAE baseline được tính trên tập train, còn MAE của ARIMA tính trên tập test. Nên so thêm với baseline "ngày mai bằng hôm nay" (persistence) trên cùng tập test.
-- **Hướng mở rộng:** dùng SARIMAX với biến thời tiết làm biến ngoại sinh, hoặc thử các mô hình học máy như XGBoost, LSTM. Cũng có thể thu thập thêm nhiều năm dữ liệu từ nguồn miễn phí như Open-Meteo Air Quality API.
+- **Dữ liệu chỉ có 1 năm và 1 điểm đại diện cho cả thành phố.** Chưa đủ để ước lượng mùa vụ năm (`m = 365`) hay phân tích khác biệt không gian giữa các quận, đồng thời gây **lệch phân phối mùa** khi chia 80/20 (trung bình tập test `56.88 µg/m³` cao hơn tập train `47.51 µg/m³` tới +19.7%).
+- **Tương quan không phải nhân quả & tự tương quan chuỗi thời gian.** Cần mô hình đa biến kiểm soát yếu tố mùa và độ trễ để tách riêng ảnh hưởng của từng biến khí tượng.
+- **Giới hạn của ARIMA đơn biến & vi phạm giả định phần dư.** Phần dư có đuôi nặng (`Kurtosis > 11`, Jarque-Bera `p < 1e-200`) và phương sai phình to mạnh vào mùa Đông (`ARCH-LM p < 1e-8`), đồng thời thiếu tín hiệu thời tiết ngoại sinh để cảnh báo sớm các đỉnh ô nhiễm.
+- **Hướng mở rộng:** dùng `SARIMAX` với biến ngoại sinh khí tượng (`Wind Speed`, `Accumulated Hours of Rain`...) kết hợp hàm điều hòa Fourier mô hình hóa chu kỳ năm, hoặc dùng `LightGBM`/`XGBoost` với lag features và đặc trưng mùa từ `Data/hanoi-aqi-weather-processed.csv`; thử biến đổi `log1p(PM25)` và thu thập thêm nhiều năm dữ liệu (Open-Meteo / CEM).
 
 ## 8. Khuyến nghị cho người dân
 
